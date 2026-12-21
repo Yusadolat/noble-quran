@@ -1,42 +1,68 @@
 {
   "name": "noble-quran",
-  "version": "0.0.4",
-  "description": "npm module for the noble Al-Quran (tanzil)",
+  "version": "1.0.0",
+  "description": "Offline-first Node.js and TypeScript library for the Noble Quran backed by QuranEnc data",
+  "type": "module",
   "keywords": [
     "islam",
     "quran",
     "allah",
     "muslim",
+    "quranenc",
+    "arabic",
+    "english",
     "hausa",
-    "youruba",
-    "urdu"
+    "yoruba",
+    "urdu",
+    "typescript"
   ],
-  "main": "index.js",
-  "ava": {
-    "files": [
-      "tests/*.js"
-    ]
+  "engines": {
+    "node": ">=22.5.0"
   },
-  "dependencies": {
-    "sqlite3": "*"
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
   },
+  "bin": {
+    "noble-quran": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "data/qurandb.sqlite",
+    "README.md",
+    "License.md"
+  ],
   "scripts": {
-    "test": "ava",
-    "lint": "node_modules/eslint/bin/eslint.js --ignore-path .gitignore .",
-    "prepublish": "sh scripts/install"
+    "typecheck": "tsc --noEmit",
+    "build": "tsup",
+    "build:db": "tsx scripts/build-db.ts",
+    "test": "node --test tests/*.test.ts",
+    "prepack": "npm run build && npm run build:db"
   },
-  "repository": "git://github.com/yusadolat/noble-quran.git",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yusadolat/noble-quran.git"
+  },
   "author": "Yusuf Adeyemo <Yusadolat@gmail.com>",
   "bugs": {
-    "url": "http://github.com/yusadolat/noble-quran/issues"
+    "url": "https://github.com/yusadolat/noble-quran/issues"
   },
-  "license": "LGPL",
+  "license": "CC-BY-4.0",
   "devDependencies": {
-    "eslint": "^3.4.0",
-    "eslint-config-standard": "^6.0.0",
-    "eslint-plugin-promise": "^2.0.1",
-    "eslint-plugin-standard": "^2.0.0",
-    "ava": "^0.16.0",
-    "q": "^1.4.1"
+    "@types/node": "^22.15.0",
+    "tsup": "^8.4.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
   }
 }
