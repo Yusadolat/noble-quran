@@ -13,6 +13,9 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "noEmit": true,
+    "paths": {
+      "noble-quran": ["./src/index.ts"]
+    },
     "types": ["node"]
   },
   "include": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "tsup.config.ts"]
