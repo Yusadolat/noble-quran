@@ -250,13 +250,32 @@ export function verifyDatabase(
     );
   }
 
+  const ftsMatchedCount = readSingleInt(
+    db,
+    `SELECT COUNT(*) AS count
+     FROM translations_fts
+     INNER JOIN translations t ON t.rowid = translations_fts.rowid`
+  );
+  if (ftsMatchedCount !== totalTranslationRows) {
+    errors.push(
+      `translations_fts rowid join count is ${ftsMatchedCount}, expected ${totalTranslationRows}`
+    );
+  }
+
   try {
     db.exec(
       "INSERT INTO translations_fts(translations_fts) VALUES('integrity-check');"
     );
   } catch (error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error);
-    errors.push(`translations_fts integrity check failed: ${detail}`);
+    const isReadOnlyError =
+      isRecord(error) &&
+      error.errcode === 8 &&
+      typeof error.message === "string" &&
+      error.message.includes("readonly");
+    if (!isReadOnlyError) {
+      const detail = error instanceof Error ? error.message : String(error);
+      errors.push(`translations_fts integrity check failed: ${detail}`);
+    }
   }
 
   if (errors.length > 0) {
