@@ -7,7 +7,7 @@ export default defineConfig([
     },
     format: ["esm", "cjs"],
     dts: true,
-    clean: true,
+    clean: false,
     sourcemap: true,
     shims: true,
     removeNodeProtocol: false,

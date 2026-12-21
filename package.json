@@ -45,7 +45,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsup",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsup",
     "build:db": "tsx scripts/build-db.ts",
     "test": "node --test tests/*.test.ts",
     "prepack": "npm run build && npm run build:db"
