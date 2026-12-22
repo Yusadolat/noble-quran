@@ -7,21 +7,26 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   parseQuranEncRegistry,
   parseTanzilMetadata,
   parseUthmaniCsv,
 } from "./parsers.js";
+import { resolveDefaultCacheDir, resolveDefaultDbPath } from "./paths.js";
 import {
   DEFAULT_TRANSLATION_KEYS,
   EXPECTED_VERSE_COUNT,
-  QURANENC_BROWSE_BASE_URL,
-  QURANENC_SOURCE_NAME,
+  EXTERNAL_TAFSIR_KEYS,
+  EXTERNAL_TAFSIR_REGISTRY,
+  getExternalTafsir,
   initializeSchema,
+  isExternalTafsirKey,
+  listExternalTafsirs,
   rebuildTranslationsFts,
   verifyDatabase,
+  type ExternalTafsirKey,
 } from "./schema.js";
 import {
   QuranDataIntegrityError,
@@ -30,11 +35,20 @@ import {
   isRecord,
   isVerseNumber,
   parseTranslationKey,
+  type CheckForUpdatesResult,
   type DatabaseVerificationReport,
   type RemoteTranslationEntry,
   type TranslationKey,
+  type UpdateAvailableEntry,
 } from "./types.js";
 import { extractZipEntry } from "./zip.js";
+
+export {
+  EXTERNAL_TAFSIR_KEYS,
+  EXTERNAL_TAFSIR_REGISTRY,
+  listExternalTafsirs,
+  type ExternalTafsirKey,
+};
 
 export const HAFS_ZIP_URL = "https://quranenc.com/downloads/assets/Hafs_20.zip";
 export const TANZIL_METADATA_URL =
@@ -50,6 +64,11 @@ export interface IngestCacheOptions {
 export interface BuildDatabaseOptions extends IngestCacheOptions {
   readonly dbPath: string;
   readonly translationKeys?: readonly string[];
+}
+
+export interface InitDatabaseOptions extends IngestCacheOptions {
+  readonly dbPath?: string;
+  readonly translations?: readonly string[];
 }
 
 export interface SyncTranslationsResult {
@@ -176,7 +195,7 @@ function readExternalTranslationRows(
 
     if (parsed.length !== EXPECTED_VERSE_COUNT) {
       throw new QuranDataIntegrityError(
-        `QuranEnc translation "${key}" contained ${parsed.length} rows, expected ${EXPECTED_VERSE_COUNT}`
+        `Translation source "${key}" contained ${parsed.length} rows, expected ${EXPECTED_VERSE_COUNT}`
       );
     }
 
@@ -191,7 +210,7 @@ export async function ingestTranslationEntry(
   entry: RemoteTranslationEntry,
   options: IngestCacheOptions = {}
 ): Promise<void> {
-  const cacheDir = options.cacheDir ?? join(process.cwd(), ".cache");
+  const cacheDir = options.cacheDir ?? resolveDefaultCacheDir();
   const safeVersion = entry.version.replace(/[^a-zA-Z0-9._-]/g, "_");
   const sqliteCachePath = join(
     cacheDir,
@@ -206,7 +225,6 @@ export async function ingestTranslationEntry(
   );
 
   const rows = readExternalTranslationRows(sqliteCachePath, entry.key);
-  const sourceUrl = `${QURANENC_BROWSE_BASE_URL}${entry.key}`;
 
   const upsertSource = db.prepare(`
     INSERT INTO translation_sources (
@@ -242,8 +260,8 @@ export async function ingestTranslationEntry(
       entry.direction,
       entry.version,
       entry.lastUpdate,
-      QURANENC_SOURCE_NAME,
-      sourceUrl
+      entry.sourceName,
+      entry.sourceUrl
     );
     deleteExisting.run(entry.key);
     for (const row of rows) {
@@ -262,25 +280,35 @@ export async function ingestTranslationEntry(
   }
 }
 
-function resolveRequestedEntries(
-  registry: readonly RemoteTranslationEntry[],
-  keys: readonly string[]
-): readonly RemoteTranslationEntry[] {
-  const byKey = new Map<string, RemoteTranslationEntry>();
-  for (const item of registry) {
-    byKey.set(item.key, item);
-  }
-
+async function resolveEntriesForKeys(
+  keys: readonly string[],
+  allowEmpty = false
+): Promise<readonly RemoteTranslationEntry[]> {
   const uniqueKeys = [...new Set(keys.map((key) => parseTranslationKey(key)))];
   if (uniqueKeys.length === 0) {
+    if (allowEmpty) {
+      return [];
+    }
     throw new QuranValidationError("At least one translation key is required");
+  }
+
+  const needsQuranEncRegistry = uniqueKeys.some(
+    (key) => getExternalTafsir(key) === undefined
+  );
+
+  const byKey = new Map<string, RemoteTranslationEntry>();
+  if (needsQuranEncRegistry) {
+    const registry = await fetchRemoteTranslations();
+    for (const item of registry) {
+      byKey.set(item.key, item);
+    }
   }
 
   const resolved: RemoteTranslationEntry[] = [];
   const missing: string[] = [];
 
   for (const key of uniqueKeys) {
-    const match = byKey.get(key);
+    const match = getExternalTafsir(key) ?? byKey.get(key);
     if (!match) {
       missing.push(key);
     } else {
@@ -290,7 +318,7 @@ function resolveRequestedEntries(
 
   if (missing.length > 0) {
     throw new QuranValidationError(
-      `Unknown QuranEnc translation key(s): ${missing.join(", ")}`
+      `Unknown translation key(s): ${missing.join(", ")}`
     );
   }
 
@@ -300,28 +328,30 @@ function resolveRequestedEntries(
 export async function buildDatabase(
   options: BuildDatabaseOptions
 ): Promise<DatabaseVerificationReport> {
-  const cacheDir = options.cacheDir ?? join(process.cwd(), ".cache");
+  const dbPath = resolve(options.dbPath);
+  const cacheDir = options.cacheDir ?? resolveDefaultCacheDir();
   const forceRefresh = options.forceRefresh ?? false;
   const requestedKeys =
-    options.translationKeys ?? [...DEFAULT_TRANSLATION_KEYS];
+    options.translationKeys === undefined
+      ? [...DEFAULT_TRANSLATION_KEYS]
+      : options.translationKeys;
 
-  const [hafsZip, tanzilJs, registry] = await Promise.all([
+  const [hafsZip, tanzilJs, selectedEntries] = await Promise.all([
     downloadWithCache(HAFS_ZIP_URL, join(cacheDir, "Hafs_20.zip"), forceRefresh),
     downloadWithCache(
       TANZIL_METADATA_URL,
       join(cacheDir, "quran-data.js"),
       forceRefresh
     ),
-    fetchRemoteTranslations(),
+    resolveEntriesForKeys(requestedKeys, true),
   ]);
 
   const csvBuffer = extractZipEntry(hafsZip, "Quran_text.csv");
   const verses = parseUthmaniCsv(csvBuffer.toString("utf8"));
   const { chapters, juz } = parseTanzilMetadata(tanzilJs.toString("utf8"));
-  const selectedEntries = resolveRequestedEntries(registry, requestedKeys);
 
-  mkdirSync(dirname(options.dbPath), { recursive: true });
-  const tmpDbPath = `${options.dbPath}.${process.pid}.tmp`;
+  mkdirSync(dirname(dbPath), { recursive: true });
+  const tmpDbPath = `${dbPath}.${process.pid}.tmp`;
   if (existsSync(tmpDbPath)) {
     unlinkSync(tmpDbPath);
   }
@@ -391,8 +421,78 @@ export async function buildDatabase(
   }
 
   db.close();
-  renameSync(tmpDbPath, options.dbPath);
+  renameSync(tmpDbPath, dbPath);
   return report;
+}
+
+export async function initDatabase(
+  options: InitDatabaseOptions = {}
+): Promise<DatabaseVerificationReport> {
+  const dbPath = options.dbPath ? resolve(options.dbPath) : resolveDefaultDbPath();
+  const cacheDir = options.cacheDir ?? resolveDefaultCacheDir();
+  const forceRefresh = options.forceRefresh ?? false;
+  const requestedKeys =
+    options.translations === undefined
+      ? [...DEFAULT_TRANSLATION_KEYS]
+      : options.translations;
+
+  const normalizedKeys = [
+    ...new Set(requestedKeys.map((key) => parseTranslationKey(key))),
+  ];
+
+  if (!existsSync(dbPath)) {
+    return buildDatabase({
+      dbPath,
+      cacheDir,
+      forceRefresh,
+      translationKeys: normalizedKeys,
+    });
+  }
+
+  const readDb = new DatabaseSync(dbPath, { open: true, readOnly: true });
+  const existingKeys = new Set<string>();
+  try {
+    const rawRows = readDb
+      .prepare("SELECT key FROM translation_sources ORDER BY key ASC")
+      .all();
+    for (const row of rawRows) {
+      if (isRecord(row) && typeof row.key === "string") {
+        existingKeys.add(row.key);
+      }
+    }
+  } finally {
+    readDb.close();
+  }
+
+  const keysToInstall = forceRefresh
+    ? normalizedKeys
+    : normalizedKeys.filter((key) => !existingKeys.has(key));
+
+  const entriesToInstall =
+    keysToInstall.length > 0
+      ? await resolveEntriesForKeys(keysToInstall, false)
+      : [];
+
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+    for (const entry of entriesToInstall) {
+      await ingestTranslationEntry(db, entry, { cacheDir, forceRefresh });
+    }
+    if (entriesToInstall.length > 0) {
+      rebuildTranslationsFts(db);
+    }
+
+    const expectedKeys =
+      normalizedKeys.length > 0
+        ? normalizedKeys
+        : existingKeys.size === 0
+          ? []
+          : undefined;
+    return verifyDatabase(db, expectedKeys);
+  } finally {
+    db.close();
+  }
 }
 
 export async function installTranslations(
@@ -400,14 +500,23 @@ export async function installTranslations(
   keys: readonly string[],
   options: IngestCacheOptions = {}
 ): Promise<DatabaseVerificationReport> {
-  if (!existsSync(dbPath)) {
-    throw new QuranValidationError(`Database file not found: ${dbPath}`);
+  const resolvedDbPath = resolve(dbPath);
+  const uniqueKeys = [...new Set(keys.map((key) => parseTranslationKey(key)))];
+  if (uniqueKeys.length === 0) {
+    throw new QuranValidationError("At least one translation key is required");
   }
 
-  const registry = await fetchRemoteTranslations();
-  const entries = resolveRequestedEntries(registry, keys);
+  if (!existsSync(resolvedDbPath)) {
+    return buildDatabase({
+      dbPath: resolvedDbPath,
+      cacheDir: options.cacheDir,
+      forceRefresh: options.forceRefresh,
+      translationKeys: uniqueKeys,
+    });
+  }
 
-  const db = new DatabaseSync(dbPath);
+  const entries = await resolveEntriesForKeys(uniqueKeys, false);
+  const db = new DatabaseSync(resolvedDbPath);
   try {
     db.exec("PRAGMA foreign_keys = ON;");
     for (const entry of entries) {
@@ -423,12 +532,26 @@ export async function installTranslations(
   }
 }
 
-export async function syncTranslations(
-  dbPath: string,
-  options: IngestCacheOptions = {}
-): Promise<SyncTranslationsResult> {
-  if (!existsSync(dbPath)) {
-    throw new QuranValidationError(`Database file not found: ${dbPath}`);
+export async function checkForUpdates(
+  dbPath: string
+): Promise<CheckForUpdatesResult> {
+  const resolvedDbPath = resolve(dbPath);
+  if (!existsSync(resolvedDbPath)) {
+    throw new QuranDataIntegrityError(
+      `Quran SQLite database not found at "${resolvedDbPath}". Initialize it with await init() or "npx noble-quran init".`
+    );
+  }
+
+  const db = new DatabaseSync(resolvedDbPath, { open: true, readOnly: true });
+  let rawInstalled: readonly unknown[];
+  try {
+    rawInstalled = db
+      .prepare(
+        "SELECT key, title, version, last_update FROM translation_sources ORDER BY key ASC"
+      )
+      .all();
+  } finally {
+    db.close();
   }
 
   const registry = await fetchRemoteTranslations();
@@ -437,11 +560,76 @@ export async function syncTranslations(
     byKey.set(item.key, item);
   }
 
-  const db = new DatabaseSync(dbPath);
+  const updatesAvailable: UpdateAvailableEntry[] = [];
+  const upToDate: TranslationKey[] = [];
+
+  for (const row of rawInstalled) {
+    if (!isRecord(row)) {
+      continue;
+    }
+    const key = parseTranslationKey(row.key);
+    if (isExternalTafsirKey(key)) {
+      continue;
+    }
+
+    const localTitle = typeof row.title === "string" ? row.title : key;
+    const localVersion = typeof row.version === "string" ? row.version : "";
+    const localLastUpdate =
+      typeof row.last_update === "number" ? row.last_update : null;
+
+    const remote = byKey.get(key);
+    if (!remote) {
+      upToDate.push(key);
+      continue;
+    }
+
+    const needsUpdate =
+      remote.version !== localVersion ||
+      (remote.lastUpdate !== null && remote.lastUpdate !== localLastUpdate);
+
+    if (needsUpdate) {
+      updatesAvailable.push({
+        key,
+        title: remote.title || localTitle,
+        localVersion,
+        remoteVersion: remote.version,
+      });
+    } else {
+      upToDate.push(key);
+    }
+  }
+
+  return {
+    checked: updatesAvailable.length + upToDate.length,
+    updatesAvailable,
+    upToDate,
+  };
+}
+
+export async function syncTranslations(
+  dbPath: string,
+  options: IngestCacheOptions = {}
+): Promise<SyncTranslationsResult> {
+  const resolvedDbPath = resolve(dbPath);
+  if (!existsSync(resolvedDbPath)) {
+    throw new QuranDataIntegrityError(
+      `Quran SQLite database not found at "${resolvedDbPath}". Initialize it with await init() or "npx noble-quran init".`
+    );
+  }
+
+  const registry = await fetchRemoteTranslations();
+  const byKey = new Map<string, RemoteTranslationEntry>();
+  for (const item of registry) {
+    byKey.set(item.key, item);
+  }
+
+  const db = new DatabaseSync(resolvedDbPath);
   try {
     db.exec("PRAGMA foreign_keys = ON;");
     const rawInstalled = db
-      .prepare("SELECT key, version, last_update FROM translation_sources ORDER BY key ASC")
+      .prepare(
+        "SELECT key, version, last_update FROM translation_sources ORDER BY key ASC"
+      )
       .all();
 
     const updated: {
@@ -456,6 +644,10 @@ export async function syncTranslations(
         continue;
       }
       const key = parseTranslationKey(row.key);
+      if (isExternalTafsirKey(key)) {
+        continue;
+      }
+
       const localVersion = typeof row.version === "string" ? row.version : "";
       const localLastUpdate =
         typeof row.last_update === "number" ? row.last_update : null;
@@ -486,9 +678,12 @@ export async function syncTranslations(
       rebuildTranslationsFts(db);
     }
 
-    const report = verifyDatabase(db);
+    const report = verifyDatabase(
+      db,
+      rawInstalled.length === 0 ? [] : undefined
+    );
     return {
-      checked: rawInstalled.length,
+      checked: updated.length + upToDate.length,
       updated,
       upToDate,
       report,

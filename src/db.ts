@@ -1,7 +1,15 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { resolveDefaultDbPath } from "./paths.js";
+import {
+  checkForUpdates as checkDatabaseForUpdates,
+  initDatabase,
+  installTranslations,
+  syncTranslations,
+  type IngestCacheOptions,
+  type SyncTranslationsResult,
+} from "./ingest.js";
+import { resolveDefaultCacheDir, resolveDefaultDbPath } from "./paths.js";
 import {
   buildSearchQuery,
   buildSelectVersesQuery,
@@ -9,7 +17,7 @@ import {
   resolveTranslationKeys,
   sanitizeFtsQuery,
 } from "./query-builder.js";
-import { formatAttribution } from "./schema.js";
+import { DEFAULT_TRANSLATION_KEYS, formatAttribution } from "./schema.js";
 import {
   QuranDataIntegrityError,
   QuranValidationError,
@@ -26,6 +34,8 @@ import {
   parseVerseNumber,
   type ChapterMeta,
   type ChapterNumber,
+  type CheckForUpdatesResult,
+  type DatabaseVerificationReport,
   type JuzMeta,
   type QuranOptions,
   type SearchOptions,
@@ -42,7 +52,17 @@ import {
 
 const DEFAULT_SEARCH_LIMIT = 50;
 
-export { resolveDefaultDbPath };
+export { resolveDefaultCacheDir, resolveDefaultDbPath };
+
+export interface ClientInitOptions {
+  readonly translations?: readonly string[];
+  readonly cacheDir?: string;
+  readonly forceRefresh?: boolean;
+}
+
+function isExactKeySelector(selector: string): boolean {
+  return selector.includes("_") && isTranslationKey(selector);
+}
 
 function parseSourceRow(row: unknown): TranslationSource {
   if (!isRecord(row)) {
@@ -210,6 +230,13 @@ function parseSearchRow(row: unknown): SearchResult {
 }
 
 export interface QuranClient {
+  init(options?: ClientInitOptions): Promise<DatabaseVerificationReport>;
+  downloadTranslations(
+    keys: readonly string[],
+    options?: IngestCacheOptions
+  ): Promise<DatabaseVerificationReport>;
+  checkForUpdates(): Promise<CheckForUpdatesResult>;
+  sync(options?: IngestCacheOptions): Promise<SyncTranslationsResult>;
   getVerse(
     chapter: number,
     verse: number,
@@ -234,6 +261,8 @@ export interface QuranClient {
 
 export function createQuran(options: QuranOptions = {}): QuranClient {
   const dbPath = options.dbPath ? resolve(options.dbPath) : resolveDefaultDbPath();
+  const defaultCacheDir = options.cacheDir ? resolve(options.cacheDir) : undefined;
+  const autoDownload = options.autoDownload ?? false;
   let db: DatabaseSync | null = null;
   let cachedSources: TranslationSource[] | null = null;
 
@@ -243,11 +272,19 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
     }
     if (!existsSync(dbPath)) {
       throw new QuranDataIntegrityError(
-        `Quran SQLite database not found at "${dbPath}". Run "npm run build:db" or specify a valid dbPath.`
+        `Quran SQLite database not found at "${dbPath}". Initialize it with await init(), await downloadTranslations([...]), or "npx noble-quran init".`
       );
     }
     db = new DatabaseSync(dbPath, { open: true, readOnly: true });
     return db;
+  }
+
+  function close(): void {
+    if (db !== null) {
+      db.close();
+      db = null;
+    }
+    cachedSources = null;
   }
 
   function loadSources(): TranslationSource[] {
@@ -264,6 +301,81 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
       .all();
     cachedSources = rows.map(parseSourceRow);
     return cachedSources;
+  }
+
+  async function init(
+    initOptions: ClientInitOptions = {}
+  ): Promise<DatabaseVerificationReport> {
+    close();
+    return initDatabase({
+      dbPath,
+      cacheDir: initOptions.cacheDir ?? defaultCacheDir,
+      translations: initOptions.translations,
+      forceRefresh: initOptions.forceRefresh,
+    });
+  }
+
+  async function downloadTranslations(
+    keys: readonly string[],
+    ingestOptions: IngestCacheOptions = {}
+  ): Promise<DatabaseVerificationReport> {
+    close();
+    return installTranslations(dbPath, keys, {
+      cacheDir: ingestOptions.cacheDir ?? defaultCacheDir,
+      forceRefresh: ingestOptions.forceRefresh,
+    });
+  }
+
+  async function checkForUpdates(): Promise<CheckForUpdatesResult> {
+    return checkDatabaseForUpdates(dbPath);
+  }
+
+  async function sync(
+    ingestOptions: IngestCacheOptions = {}
+  ): Promise<SyncTranslationsResult> {
+    close();
+    return syncTranslations(dbPath, {
+      cacheDir: ingestOptions.cacheDir ?? defaultCacheDir,
+      forceRefresh: ingestOptions.forceRefresh,
+    });
+  }
+
+  async function ensureAutoDownload(
+    selectors: readonly string[] = []
+  ): Promise<void> {
+    if (!autoDownload) {
+      return;
+    }
+
+    if (!existsSync(dbPath)) {
+      const exactKeys = selectors.filter(isExactKeySelector);
+      const hasLanguageOrNoSelectors =
+        selectors.length === 0 || exactKeys.length < selectors.length;
+      const initialKeys = hasLanguageOrNoSelectors
+        ? [...DEFAULT_TRANSLATION_KEYS, ...exactKeys]
+        : exactKeys;
+      await init({ translations: initialKeys });
+      return;
+    }
+
+    if (selectors.length === 0) {
+      return;
+    }
+
+    const sources = loadSources();
+    const installedKeys = new Set(sources.map((s) => s.key.toLowerCase()));
+    const installedLangs = new Set(sources.map((s) => s.language.toLowerCase()));
+
+    const missingExactKeys = selectors.filter(
+      (selector) =>
+        !installedKeys.has(selector) &&
+        !installedLangs.has(selector) &&
+        isExactKeySelector(selector)
+    );
+
+    if (missingExactKeys.length > 0) {
+      await downloadTranslations(missingExactKeys);
+    }
   }
 
   function hydrateVerses(
@@ -354,6 +466,8 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
       return [];
     }
 
+    await ensureAutoDownload(selectors);
+
     const sources = selectors.length > 0 ? loadSources() : [];
     const translationKeys = resolveTranslationKeys(selectors, sources);
 
@@ -392,8 +506,12 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
   async function getChapterMeta(
     chapter?: number
   ): Promise<ChapterMeta | ChapterMeta[]> {
+    const validChapter =
+      chapter === undefined ? undefined : parseChapterNumber(chapter);
+    await ensureAutoDownload();
+
     const conn = openDb();
-    if (chapter === undefined) {
+    if (validChapter === undefined) {
       const rows = conn
         .prepare(
           "SELECT id, start, ayas, ord, rukus, arname, tname, enname, type FROM chapters ORDER BY id ASC"
@@ -402,7 +520,6 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
       return rows.map(parseChapterRow);
     }
 
-    const validChapter = parseChapterNumber(chapter);
     const row = conn
       .prepare(
         "SELECT id, start, ayas, ord, rukus, arname, tname, enname, type FROM chapters WHERE id = ?"
@@ -417,15 +534,17 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
   async function getJuz(): Promise<JuzMeta[]>;
   async function getJuz(juz: number): Promise<JuzMeta>;
   async function getJuz(juz?: number): Promise<JuzMeta | JuzMeta[]> {
+    const validJuz = juz === undefined ? undefined : parseJuzNumber(juz);
+    await ensureAutoDownload();
+
     const conn = openDb();
-    if (juz === undefined) {
+    if (validJuz === undefined) {
       const rows = conn
         .prepare("SELECT id, surah, ayah FROM juz ORDER BY id ASC")
         .all();
       return rows.map(parseJuzRow);
     }
 
-    const validJuz = parseJuzNumber(juz);
     const row = conn
       .prepare("SELECT id, surah, ayah FROM juz WHERE id = ?")
       .get(validJuz);
@@ -455,16 +574,18 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
       );
     }
 
-    const sources = loadSources();
-    let translationKeys: readonly TranslationKey[] = [];
+    const selectors =
+      searchOptions.translation !== undefined
+        ? normalizeTranslationSelectors(searchOptions.translation)
+        : searchOptions.language !== undefined
+          ? normalizeTranslationSelectors(searchOptions.language)
+          : [];
 
-    if (searchOptions.translation !== undefined) {
-      const selectors = normalizeTranslationSelectors(searchOptions.translation);
-      translationKeys = resolveTranslationKeys(selectors, sources);
-    } else if (searchOptions.language !== undefined) {
-      const selectors = normalizeTranslationSelectors(searchOptions.language);
-      translationKeys = resolveTranslationKeys(selectors, sources);
-    }
+    await ensureAutoDownload(selectors);
+
+    const sources = loadSources();
+    const translationKeys =
+      selectors.length > 0 ? resolveTranslationKeys(selectors, sources) : [];
 
     const built = buildSearchQuery(ftsQuery, translationKeys, limit, offset);
     const conn = openDb();
@@ -473,18 +594,15 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
   }
 
   async function listTranslations(): Promise<TranslationSource[]> {
+    await ensureAutoDownload();
     return [...loadSources()];
   }
 
-  function close(): void {
-    if (db !== null) {
-      db.close();
-      db = null;
-    }
-    cachedSources = null;
-  }
-
   return {
+    init,
+    downloadTranslations,
+    checkForUpdates,
+    sync,
     getVerse,
     getChapter,
     select,

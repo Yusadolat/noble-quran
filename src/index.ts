@@ -1,10 +1,19 @@
 import {
   createQuran,
+  resolveDefaultCacheDir,
   resolveDefaultDbPath,
+  type ClientInitOptions,
   type QuranClient,
 } from "./db.js";
 import type {
+  IngestCacheOptions,
+  InitDatabaseOptions,
+  SyncTranslationsResult,
+} from "./ingest.js";
+import type {
   ChapterMeta,
+  CheckForUpdatesResult,
+  DatabaseVerificationReport,
   JuzMeta,
   SearchOptions,
   SearchResult,
@@ -22,6 +31,29 @@ function getDefaultClient(): QuranClient {
     defaultClient = createQuran();
   }
   return defaultClient;
+}
+
+export async function init(
+  options?: ClientInitOptions
+): Promise<DatabaseVerificationReport> {
+  return getDefaultClient().init(options);
+}
+
+export async function downloadTranslations(
+  keys: readonly string[],
+  options?: IngestCacheOptions
+): Promise<DatabaseVerificationReport> {
+  return getDefaultClient().downloadTranslations(keys, options);
+}
+
+export async function checkForUpdates(): Promise<CheckForUpdatesResult> {
+  return getDefaultClient().checkForUpdates();
+}
+
+export async function sync(
+  options?: IngestCacheOptions
+): Promise<SyncTranslationsResult> {
+  return getDefaultClient().sync(options);
 }
 
 export async function getVerse(
@@ -84,18 +116,40 @@ export function close(): void {
   }
 }
 
-export { createQuran, resolveDefaultDbPath, type QuranClient };
+export {
+  createQuran,
+  resolveDefaultCacheDir,
+  resolveDefaultDbPath,
+  type ClientInitOptions,
+  type QuranClient,
+};
+export {
+  fetchRemoteTranslations,
+  initDatabase,
+  installTranslations,
+  syncTranslations,
+  type IngestCacheOptions,
+  type InitDatabaseOptions,
+  type SyncTranslationsResult,
+} from "./ingest.js";
 export {
   DEFAULT_TRANSLATION_KEYS,
   EXPECTED_CHAPTER_COUNT,
   EXPECTED_JUZ_COUNT,
   EXPECTED_VERSE_COUNT,
+  EXTERNAL_TAFSIR_KEYS,
+  EXTERNAL_TAFSIR_REGISTRY,
   QURANENC_BROWSE_BASE_URL,
   QURANENC_SOURCE_NAME,
   SCHEMA_SQL,
+  formatAttribution,
+  getExternalTafsir,
   initializeSchema,
+  isExternalTafsirKey,
+  listExternalTafsirs,
   rebuildTranslationsFts,
   verifyDatabase,
+  type ExternalTafsirKey,
 } from "./schema.js";
 export {
   QuranDataIntegrityError,
@@ -112,6 +166,7 @@ export {
   parseVerseNumber,
   type ChapterMeta,
   type ChapterNumber,
+  type CheckForUpdatesResult,
   type DatabaseVerificationReport,
   type JuzMeta,
   type JuzNumber,
@@ -127,6 +182,7 @@ export {
   type TranslationKey,
   type TranslationSelector,
   type TranslationSource,
+  type UpdateAvailableEntry,
   type VerseNumber,
   type VerseQueryOptions,
   type VerseResult,
