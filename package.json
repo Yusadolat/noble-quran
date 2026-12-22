@@ -1,6 +1,6 @@
 {
   "name": "noble-quran",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Offline-first Node.js and TypeScript library for the Noble Quran backed by QuranEnc data",
   "type": "module",
   "keywords": [
@@ -35,7 +35,7 @@
     }
   },
   "bin": {
-    "noble-quran": "./dist/cli.mjs"
+    "noble-quran": "dist/cli.mjs"
   },
   "files": [
     "dist",
@@ -50,7 +50,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/yusadolat/noble-quran.git"
+    "url": "git+https://github.com/yusadolat/noble-quran.git"
   },
   "author": "Yusuf Adeyemo <Yusadolat@gmail.com>",
   "bugs": {
