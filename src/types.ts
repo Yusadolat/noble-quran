@@ -128,16 +128,19 @@ export interface TranslationSource {
   readonly lastUpdate: number | null;
   readonly sourceName: string;
   readonly sourceUrl: string;
+  readonly attribution: string;
 }
 
 export interface TranslationEntry {
   readonly key: TranslationKey;
   readonly language: string;
+  readonly title: string;
   readonly text: string;
   readonly footnotes: string | null;
   readonly version: string;
   readonly sourceName: string;
   readonly sourceUrl: string;
+  readonly attribution: string;
 }
 
 export interface VerseResult {
@@ -198,6 +201,8 @@ export interface SearchOptions {
 
 export interface QuranOptions {
   readonly dbPath?: string;
+  readonly cacheDir?: string;
+  readonly autoDownload?: boolean;
 }
 
 export interface RemoteTranslationEntry {
@@ -208,7 +213,22 @@ export interface RemoteTranslationEntry {
   readonly direction: TextDirection;
   readonly version: string;
   readonly lastUpdate: number | null;
+  readonly sourceName: string;
+  readonly sourceUrl: string;
   readonly databaseUncompressedUrl: string;
+}
+
+export interface UpdateAvailableEntry {
+  readonly key: TranslationKey;
+  readonly title: string;
+  readonly localVersion: string;
+  readonly remoteVersion: string;
+}
+
+export interface CheckForUpdatesResult {
+  readonly checked: number;
+  readonly updatesAvailable: readonly UpdateAvailableEntry[];
+  readonly upToDate: readonly TranslationKey[];
 }
 
 export interface DatabaseVerificationReport {

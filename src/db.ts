@@ -1,13 +1,15 @@
 import { existsSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { resolveDefaultDbPath } from "./paths.js";
 import {
   buildSearchQuery,
   buildSelectVersesQuery,
   normalizeTranslationSelectors,
   resolveTranslationKeys,
+  sanitizeFtsQuery,
 } from "./query-builder.js";
+import { formatAttribution } from "./schema.js";
 import {
   QuranDataIntegrityError,
   QuranValidationError,
@@ -37,14 +39,10 @@ import {
   type VerseQueryOptions,
   type VerseResult,
 } from "./types.js";
-import { sanitizeFtsQuery } from "./query-builder.js";
 
 const DEFAULT_SEARCH_LIMIT = 50;
 
-export function resolveDefaultDbPath(): string {
-  const currentDir = dirname(fileURLToPath(import.meta.url));
-  return resolve(currentDir, "../data/qurandb.sqlite");
-}
+export { resolveDefaultDbPath };
 
 function parseSourceRow(row: unknown): TranslationSource {
   if (!isRecord(row)) {
@@ -83,6 +81,7 @@ function parseSourceRow(row: unknown): TranslationSource {
     lastUpdate: typeof lastUpdate === "number" ? lastUpdate : null,
     sourceName,
     sourceUrl,
+    attribution: formatAttribution({ sourceName, title, version }),
   };
 }
 
@@ -172,6 +171,7 @@ function parseSearchRow(row: unknown): SearchResult {
   const text = row.text;
   const footnotes = row.footnotes;
   const language = row.language;
+  const title = row.title;
   const version = row.version;
   const sourceName = row.source_name;
   const sourceUrl = row.source_url;
@@ -183,6 +183,7 @@ function parseSearchRow(row: unknown): SearchResult {
     !isTranslationKey(translationKey) ||
     typeof text !== "string" ||
     typeof language !== "string" ||
+    typeof title !== "string" ||
     typeof version !== "string" ||
     typeof sourceName !== "string" ||
     typeof sourceUrl !== "string"
@@ -197,11 +198,13 @@ function parseSearchRow(row: unknown): SearchResult {
     translation: {
       key: translationKey,
       language,
+      title,
       text,
       footnotes: typeof footnotes === "string" ? footnotes : null,
       version,
       sourceName,
       sourceUrl,
+      attribution: formatAttribution({ sourceName, title, version }),
     },
   };
 }
@@ -322,11 +325,13 @@ export function createQuran(options: QuranOptions = {}): QuranClient {
         translations[key] = {
           key,
           language: source.language,
+          title: source.title,
           text,
           footnotes: typeof footnotes === "string" ? footnotes : null,
           version: source.version,
           sourceName: source.sourceName,
           sourceUrl: source.sourceUrl,
+          attribution: source.attribution,
         };
       }
 

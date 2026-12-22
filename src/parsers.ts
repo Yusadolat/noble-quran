@@ -2,6 +2,8 @@ import {
   EXPECTED_CHAPTER_COUNT,
   EXPECTED_JUZ_COUNT,
   EXPECTED_VERSE_COUNT,
+  QURANENC_BROWSE_BASE_URL,
+  QURANENC_SOURCE_NAME,
 } from "./schema.js";
 import {
   QuranDataIntegrityError,
@@ -461,6 +463,8 @@ export function parseQuranEncRegistry(payload: unknown): RemoteTranslationEntry[
       direction,
       version: version.trim(),
       lastUpdate: normalizedLastUpdate,
+      sourceName: QURANENC_SOURCE_NAME,
+      sourceUrl: `${QURANENC_BROWSE_BASE_URL}${key}`,
       databaseUncompressedUrl: dbUrl,
     });
   }

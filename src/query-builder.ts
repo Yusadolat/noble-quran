@@ -214,6 +214,7 @@ export function buildSearchQuery(
       t.text,
       t.footnotes,
       s.language,
+      s.title,
       s.version,
       s.source_name,
       s.source_url

@@ -3,7 +3,9 @@ import {
   QuranDataIntegrityError,
   isRecord,
   isTranslationKey,
+  parseTranslationKey,
   type DatabaseVerificationReport,
+  type RemoteTranslationEntry,
   type TranslationKey,
 } from "./types.js";
 
@@ -19,6 +21,67 @@ export const DEFAULT_TRANSLATION_KEYS = [
   "yoruba_mikail",
   "urdu_junagarhi",
 ] as const;
+
+export const EXTERNAL_TAFSIR_KEYS = [
+  "arabic_moyassar",
+  "arabic_mokhtasar",
+] as const;
+
+export type ExternalTafsirKey = (typeof EXTERNAL_TAFSIR_KEYS)[number];
+
+export const EXTERNAL_TAFSIR_REGISTRY = {
+  arabic_moyassar: {
+    key: parseTranslationKey("arabic_moyassar"),
+    language: "ar",
+    direction: "rtl",
+    title: "Tafsir Al-Muyassar",
+    description:
+      "Arabic Tafsir Al-Muyassar, published by King Fahd Complex for the Printing of the Holy Quran",
+    version: "1.0",
+    lastUpdate: null,
+    sourceName: "King Fahd Complex",
+    sourceUrl: "https://qurancomplex.gov.sa/",
+    databaseUncompressedUrl:
+      "https://quranenc.com/downloads/sqlite/arabic_moyassar.sqlite",
+  },
+  arabic_mokhtasar: {
+    key: parseTranslationKey("arabic_mokhtasar"),
+    language: "ar",
+    direction: "rtl",
+    title: "Al-Mukhtasar fi Tafsir Al-Quran",
+    description:
+      "Al-Mukhtasar fi Tafsir Al-Quran, published by Tafsir Center for Quranic Studies (electronic publishing permitted; print rights reserved)",
+    version: "1.0",
+    lastUpdate: null,
+    sourceName: "Tafsir Center for Quranic Studies",
+    sourceUrl: "https://tafsir.net/",
+    databaseUncompressedUrl:
+      "https://quranenc.com/downloads/sqlite/arabic_mokhtasar.sqlite",
+  },
+} as const satisfies Readonly<Record<ExternalTafsirKey, RemoteTranslationEntry>>;
+
+export function isExternalTafsirKey(value: string): value is ExternalTafsirKey {
+  return Object.prototype.hasOwnProperty.call(EXTERNAL_TAFSIR_REGISTRY, value);
+}
+
+export function getExternalTafsir(key: string): RemoteTranslationEntry | undefined {
+  return isExternalTafsirKey(key) ? EXTERNAL_TAFSIR_REGISTRY[key] : undefined;
+}
+
+export function listExternalTafsirs(): readonly RemoteTranslationEntry[] {
+  return EXTERNAL_TAFSIR_KEYS.map((key) => EXTERNAL_TAFSIR_REGISTRY[key]);
+}
+
+export function formatAttribution(source: {
+  readonly sourceName: string;
+  readonly title: string;
+  readonly version: string;
+}): string {
+  if (source.sourceName === QURANENC_SOURCE_NAME) {
+    return `Source: ${QURANENC_SOURCE_NAME} (${source.title}, v${source.version})`;
+  }
+  return `Source: ${source.sourceName} (${source.title})`;
+}
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS verses (
@@ -148,7 +211,10 @@ export function verifyDatabase(
     )
     .all();
 
-  if (rawSources.length === 0) {
+  const allowEmptyTranslations =
+    expectedTranslationKeys !== undefined && expectedTranslationKeys.length === 0;
+
+  if (rawSources.length === 0 && !allowEmptyTranslations) {
     errors.push("translation_sources is empty");
   }
 
@@ -188,16 +254,43 @@ export function verifyDatabase(
     if (typeof version !== "string" || version.trim().length === 0) {
       errors.push(`Translation ${key} has empty version`);
     }
-    if (sourceName !== QURANENC_SOURCE_NAME) {
+    if (typeof sourceName !== "string" || sourceName.trim().length === 0) {
+      errors.push(`Translation ${key} has empty source_name`);
+    }
+    if (typeof sourceUrl !== "string" || !sourceUrl.startsWith("https://")) {
       errors.push(
-        `Translation ${key} has source_name "${String(sourceName)}", expected "${QURANENC_SOURCE_NAME}"`
+        `Translation ${key} has invalid source_url "${String(sourceUrl)}", expected https:// URL`
       );
     }
-    const expectedUrl = `${QURANENC_BROWSE_BASE_URL}${key}`;
-    if (sourceUrl !== expectedUrl) {
-      errors.push(
-        `Translation ${key} has source_url "${String(sourceUrl)}", expected "${expectedUrl}"`
-      );
+
+    const externalTafsir = getExternalTafsir(key);
+    if (externalTafsir !== undefined) {
+      if (sourceName === QURANENC_SOURCE_NAME) {
+        errors.push(
+          `External tafsir ${key} must not be attributed to "${QURANENC_SOURCE_NAME}", expected "${externalTafsir.sourceName}"`
+        );
+      } else if (sourceName !== externalTafsir.sourceName) {
+        errors.push(
+          `External tafsir ${key} has source_name "${String(sourceName)}", expected "${externalTafsir.sourceName}"`
+        );
+      }
+      if (sourceUrl !== externalTafsir.sourceUrl) {
+        errors.push(
+          `External tafsir ${key} has source_url "${String(sourceUrl)}", expected "${externalTafsir.sourceUrl}"`
+        );
+      }
+    } else {
+      if (sourceName !== QURANENC_SOURCE_NAME) {
+        errors.push(
+          `Translation ${key} has source_name "${String(sourceName)}", expected "${QURANENC_SOURCE_NAME}"`
+        );
+      }
+      const expectedUrl = `${QURANENC_BROWSE_BASE_URL}${key}`;
+      if (sourceUrl !== expectedUrl) {
+        errors.push(
+          `Translation ${key} has source_url "${String(sourceUrl)}", expected "${expectedUrl}"`
+        );
+      }
     }
 
     const rowCount = readSingleInt(
