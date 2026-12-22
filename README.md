@@ -1,8 +1,6 @@
 # noble-quran
 
-Offline Node.js and TypeScript library for the Noble Quran. It ships a verified SQLite database containing all 6,236 Uthmanic Arabic verses, 114 surah records, 30 juz records, and four bundled translations with footnotes from QuranEnc.com.
-
-The library uses the built-in `node:sqlite` module and has zero runtime dependencies.
+Node.js and TypeScript library for querying the Noble Quran from a local SQLite database. The npm package ships zero Quran texts. Your application downloads Uthmanic Arabic text, surah and juz metadata, and selected translations onto the user's device, then runs every query offline through Node's built-in `node:sqlite` module with zero runtime dependencies.
 
 ## Requirements
 
@@ -16,29 +14,18 @@ Install the package from npm:
 npm install noble-quran
 ```
 
-## Bundled translations
+## Quick start
 
-The default `data/qurandb.sqlite` file includes these four QuranEnc.com translations:
+Initialize the on-device database once before reading verses. You can run the CLI command or call `init()` from your application:
 
-| Key | Language | Direction | Version | Source |
-| --- | --- | --- | --- | --- |
-| `english_saheeh` | `en` | `ltr` | `1.1.2` | [QuranEnc.com](https://quranenc.com/en/browse/english_saheeh) |
-| `hausa_gummi` | `ha` | `ltr` | `1.2.3` | [QuranEnc.com](https://quranenc.com/en/browse/hausa_gummi) |
-| `urdu_junagarhi` | `ur` | `rtl` | `1.1.3` | [QuranEnc.com](https://quranenc.com/en/browse/urdu_junagarhi) |
-| `yoruba_mikail` | `yo` | `ltr` | `1.0.11` | [QuranEnc.com](https://quranenc.com/en/browse/yoruba_mikail) |
-
-Every translation entry returned by the API includes its `version`, `sourceName`, and `sourceUrl`. You can install any of the other QuranEnc.com translations with the included CLI.
-
-## Usage
-
-Import the functions directly to query the bundled database. Call `close()` when your process exits if you want to release the SQLite handle explicitly.
-
-### Fetch a single verse
-
-Pass exact translation keys (`"yoruba_mikail"`) or ISO language codes (`"en"`, `"ha"`, `"yo"`, `"ur"`):
+```bash
+npx noble-quran init
+```
 
 ```ts
-import { close, getVerse } from "noble-quran";
+import { close, getVerse, init } from "noble-quran";
+
+await init();
 
 const verse = await getVerse(1, 1, {
 	translations: ["en", "yo"],
@@ -47,26 +34,42 @@ const verse = await getVerse(1, 1, {
 if (verse) {
 	console.log(verse.arabic);
 	console.log(verse.translations.english_saheeh.text);
-	console.log(verse.translations.english_saheeh.footnotes);
-	console.log(verse.translations.yoruba_mikail.text);
+	console.log(verse.translations.english_saheeh.attribution);
+	// Source: QuranEnc.com (English Translation (Saheeh International), v1.1.2)
 }
 
 close();
 ```
 
-### Fetch a chapter
+When `init()` runs with no options, it downloads and verifies all 6,236 Uthmanic Arabic verses, 114 surah records, 30 juz records, and four default QuranEnc translations (`english_saheeh`, `hausa_gummi`, `urdu_junagarhi`, and `yoruba_mikail`). Calling `init()` again on an existing database installs any missing keys and skips translations already on disk.
+
+Every `TranslationEntry` returned by `getVerse`, `getChapter`, `select`, and `search` carries `title`, `version`, `sourceName`, `sourceUrl`, and a formatted `attribution` string. Display `attribution` wherever your app renders translation text.
+
+### Automatic on-device download
+
+Read calls stay offline by default and throw `QuranDataIntegrityError` if the local database does not exist yet. Pass `autoDownload: true` to `createQuran` to initialize the database and fetch missing translation keys on demand:
 
 ```ts
-import { getChapter } from "noble-quran";
+import { createQuran } from "noble-quran";
 
-const verses = await getChapter(112, { translations: "en" });
-console.log(verses.length); // 4
+const quran = createQuran({ autoDownload: true });
+
+const verse = await quran.getVerse(1, 1, {
+	translations: "yoruba_mikail",
+});
+
+console.log(verse?.translations.yoruba_mikail?.attribution);
+quran.close();
 ```
 
-### Filter and paginate with select
+### Querying verses, metadata, and search
+
+Filter by chapter, verse list, limit, or offset:
 
 ```ts
-import { select } from "noble-quran";
+import { getChapter, getChapterMeta, getJuz, search, select } from "noble-quran";
+
+const fatiha = await getChapter(1, { translations: "en" });
 
 const picked = await select(
 	{ chapter: 1, verse: [2, 4, 6] },
@@ -77,26 +80,9 @@ const ayatAlKursi = await select(
 	{ chapter: 2 },
 	{ offset: 254, limit: 1, translations: "english_saheeh" }
 );
-```
 
-### Read chapter and juz metadata
-
-```ts
-import { getChapterMeta, getJuz } from "noble-quran";
-
-const fatiha = await getChapterMeta(1);
-const allChapters = await getChapterMeta();
-
-const juz30 = await getJuz(30); // { id: 30, surah: 78, ayah: 1 }
-const allJuz = await getJuz();
-```
-
-### Search translations with FTS5
-
-The `search` function queries the SQLite FTS5 index with bound parameters and quoted tokens. Punctuation and FTS operators in user input do not throw syntax errors.
-
-```ts
-import { search } from "noble-quran";
+const chapterMeta = await getChapterMeta(1);
+const juz30 = await getJuz(30);
 
 const matches = await search("merciful", {
 	language: "en",
@@ -105,72 +91,90 @@ const matches = await search("merciful", {
 });
 ```
 
-Filter by a specific translation key with `translation: "yoruba_mikail"` instead of `language`.
+Use `translation: "yoruba_mikail"` in `search` to restrict FTS5 matches to one specific translation key.
 
-### List installed translations
+### Checking for updates and syncing
 
-```ts
-import { listTranslations } from "noble-quran";
-
-const installed = await listTranslations();
-```
-
-### Open a custom database path
-
-Use `createQuran` to query a separate SQLite file:
+QuranEnc.com publishes revised translation versions over time. Check installed translations without modifying the database, then pull only changed versions:
 
 ```ts
-import { createQuran } from "noble-quran";
+import { checkForUpdates, sync } from "noble-quran";
 
-const quran = createQuran({ dbPath: "./custom-quran.sqlite" });
-const verse = await quran.getVerse(2, 255, { translations: "en" });
-quran.close();
+const status = await checkForUpdates();
+if (status.updatesAvailable.length > 0) {
+	const result = await sync();
+	console.log(result.updated);
+}
 ```
 
-## CLI
+## Arabic tafsirs
 
-The package exposes a `noble-quran` command for managing translations in the local SQLite database.
+You can install two Arabic tafsirs that are hosted on QuranEnc downloads with publisher attribution separate from QuranEnc translations:
 
-List installed translations and versions:
+| Key | Title | Publisher | Attribution |
+| --- | --- | --- | --- |
+| `arabic_moyassar` | Tafsir Al-Muyassar | King Fahd Complex | `Source: King Fahd Complex (Tafsir Al-Muyassar)` |
+| `arabic_mokhtasar` | Al-Mukhtasar fi Tafsir Al-Quran | Tafsir Center for Quranic Studies | `Source: Tafsir Center for Quranic Studies (Al-Mukhtasar fi Tafsir Al-Quran)` |
+
+Install either tafsir with `downloadTranslations` or the CLI:
+
+```ts
+import { downloadTranslations, getVerse } from "noble-quran";
+
+await downloadTranslations(["arabic_moyassar"]);
+
+const verse = await getVerse(1, 1, { translations: "arabic_moyassar" });
+console.log(verse?.translations.arabic_moyassar?.attribution);
+```
+
+## On-device storage
+
+By default, `noble-quran` stores the SQLite database and cached source downloads in the operating system's standard user cache folder:
+
+- macOS: `~/Library/Caches/noble-quran/qurandb.sqlite`
+- Windows: `%LOCALAPPDATA%\noble-quran\qurandb.sqlite`
+- Linux: `${XDG_CACHE_HOME:-~/.cache}/noble-quran/qurandb.sqlite`
+
+Override these paths with environment variables or client options:
+
+- Set `NOBLE_QURAN_DB` or pass `createQuran({ dbPath })` to pick a custom SQLite path.
+- Set `NOBLE_QURAN_CACHE_DIR` or pass `createQuran({ cacheDir })` to pick a custom download cache folder.
+
+## CLI commands
+
+Run `npx noble-quran` to manage the local database from the terminal:
 
 ```bash
+npx noble-quran init
+npx noble-quran init english_saheeh arabic_moyassar --db ./quran.sqlite
 npx noble-quran list
-```
-
-Browse all 78 translations on QuranEnc.com, or filter by ISO language code:
-
-```bash
 npx noble-quran list-remote
-npx noble-quran list-remote fr
-```
-
-Download and install one or more additional translations into your database:
-
-```bash
-npx noble-quran add french_montada --db ./custom-quran.sqlite
-```
-
-Check installed translations against QuranEnc.com and update any newer versions:
-
-```bash
-npx noble-quran sync --db ./custom-quran.sqlite
+npx noble-quran list-remote ar
+npx noble-quran add french_montada
+npx noble-quran check-updates
+npx noble-quran sync
 ```
 
 ## Development
 
-Run these commands from the repository root:
+Run the build and test suite from the repository root:
 
 ```bash
 npm run typecheck
 npm run build
-npm run build:db
 npm test
 ```
 
-The `npm run build:db` script downloads and caches upstream source files in `.cache/`, builds `data/qurandb.sqlite`, rebuilds the FTS5 index, and runs `verifyDatabase` to confirm all 6,236 verses, 114 chapters, 30 juz, translation row counts, versions, and attribution fields.
+## License and content terms
 
-## Attribution and license
+The code license and the text content terms are separate.
 
-- Quran translations, footnotes, and Uthmanic Hafs Arabic text (`Hafs_20.zip`) come from [QuranEnc.com](https://quranenc.com/). Every translation record preserves its translator title, version string, and `https://quranenc.com/en/browse/<key>` attribution URL.
-- Surah and juz metadata (`quran-data.js`) comes from [Tanzil.net](https://tanzil.net/) under the Creative Commons Attribution 3.0 license.
-- Package source code is licensed under CC-BY-4.0. See [License.md](License.md).
+- **Package source code.** Licensed under CC-BY-4.0. See [License.md](License.md). This license covers only the software in this repository, not Quran texts or translations.
+- **QuranEnc translation texts.** Governed by [QuranEnc.com](https://quranenc.com/) terms of use, not by the package code license. When using QuranEnc texts in your application, you must:
+  - Keep every translation text complete and unmodified.
+  - Display `Source: QuranEnc.com`, the translation name, and the version number wherever translation text appears.
+  - Keep QuranEnc content free for every user.
+  - Update local copies when QuranEnc.com publishes new versions (for example, via `checkForUpdates()` and `sync()`).
+  - Report any errors found in the texts to QuranEnc.com.
+- **Arabic tafsir texts.** `arabic_moyassar` (Tafsir Al-Muyassar) is published by King Fahd Complex for the Printing of the Holy Quran ([qurancomplex.gov.sa](https://qurancomplex.gov.sa/)). `arabic_mokhtasar` (Al-Mukhtasar fi Tafsir Al-Quran) is published by Tafsir Center for Quranic Studies ([tafsir.net](https://tafsir.net/)). Electronic publishing is permitted and print rights are reserved.
+- **Surah and juz metadata.** Sourced from [Tanzil.net](https://tanzil.net/) under the Creative Commons Attribution 3.0 license.
