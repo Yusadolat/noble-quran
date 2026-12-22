@@ -1,6 +1,6 @@
 {
   "name": "noble-quran",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Offline-first Node.js and TypeScript library for the Noble Quran backed by QuranEnc data",
   "type": "module",
   "keywords": [
@@ -35,7 +35,7 @@
     }
   },
   "bin": {
-    "noble-quran": "./dist/cli.mjs"
+    "noble-quran": "dist/cli.mjs"
   },
   "files": [
     "dist",
@@ -44,13 +44,13 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsup",
+    "build": "node init && node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsup",
     "test": "node --test tests/*.test.ts",
     "prepack": "npm run typecheck && npm run build"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/yusadolat/noble-quran.git"
+    "url": "git+https://github.com/yusadolat/noble-quran.git"
   },
   "author": "Yusuf Adeyemo <Yusadolat@gmail.com>",
   "bugs": {
@@ -59,6 +59,8 @@
   "license": "CC-BY-4.0",
   "devDependencies": {
     "@types/node": "^22.15.0",
+    "dotenv": "^8.2.0",
+    "node-fetch": "^3.3.2",
     "tsup": "^8.4.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2"
