@@ -44,7 +44,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node init && node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsup",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsup",
     "test": "node --test tests/*.test.ts",
     "prepack": "npm run typecheck && npm run build"
   },
@@ -59,8 +59,6 @@
   "license": "CC-BY-4.0",
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "dotenv": "^8.2.0",
-    "node-fetch": "^3.3.2",
     "tsup": "^8.4.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2"
