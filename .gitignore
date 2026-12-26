@@ -4,4 +4,3 @@ data
 .cache
 *.log
 *.tgz
-config.bat
